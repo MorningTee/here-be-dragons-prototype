@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Here Be Dragons — prototype</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #15161a; color: #e8e8ec; font-family: system-ui, sans-serif; }
+    #app { display: flex; flex-direction: column; height: 100dvh; }
+    #hud { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 10px; background: #1d1f25; font-size: 15px; }
+    #view { position: relative; flex: 1; min-height: 0; touch-action: manipulation; }
+    #view canvas, #view .labels { position: absolute; inset: 0; }
+    .label { font-size: var(--label-size, 11px); max-width: var(--cell-px, 60px); color: #fff; text-align: center;
+      white-space: pre-line; line-height: 1.1; text-shadow: 0 0 3px #000, 0 0 2px #000; pointer-events: none; }
+    .label.dim { color: #cfd3dc; }
+    .label.player-label { color: #111; text-shadow: none; font-weight: 700; }
+    .label.line-label { color: #f0d27a; }
+    #panel { background: #1d1f25; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+    #messages { font-size: 13px; min-height: 5.5em; margin-bottom: 6px; }
+    .msg { opacity: .75; } .msg:last-child { opacity: 1; }
+    .msg.good { color: #7fd99a; } .msg.bad { color: #f08a7a; } .msg.strong { font-weight: 700; }
+    #actions, #tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    #tools { margin-top: 8px; }
+    button { background: #30343e; color: #e8e8ec; border: 1px solid #4a4f5c; border-radius: 6px; padding: 8px 10px; font-size: 14px; }
+    button.primary { background: #3d6b4a; border-color: #5c9a6c; }
+    button.selected { outline: 2px solid #f0d27a; }
+    button.unaffordable { opacity: .4; }
+    #tools button { font-size: 12px; padding: 5px 8px; }
+    .hint { font-size: 12px; opacity: .6; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header id="hud"></header>
+    <main id="view"></main>
+    <section id="panel">
+      <div id="messages"></div>
+      <div id="actions"></div>
+      <div id="tools">
+        <button id="btn-export">Export map</button>
+        <button id="btn-import">Import map</button>
+        <button id="btn-log">Download run log</button>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
