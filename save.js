@@ -36,13 +36,14 @@ const KEY_CAMPAIGN = 'hbd.campaign';
 
 // Campaign = the runs on one map until a Dragon is slain.
 export function loadCampaign() {
+  const fresh = { number: 1, runs: 0, totalScore: 0, won: false, unknownsWithoutDragon: 0 };
   try {
     const raw = localStorage.getItem(KEY_CAMPAIGN);
-    if (raw) return JSON.parse(raw);
+    if (raw) return { ...fresh, ...JSON.parse(raw) }; // older saves lack newer fields
   } catch (err) {
     console.warn('Campaign state unreadable.', err);
   }
-  return { number: 1, runs: 0, totalScore: 0, won: false };
+  return fresh;
 }
 
 export function saveCampaign(c) {

@@ -48,6 +48,7 @@ function startRun() {
     charted: new Set([key(start[0], start[1])]),
     resolved: new Map(),   // what Unknown rooms turned into this run
     fights: [],
+    unknowns: [],          // every Unknown resolved this run, for the log
     inkSpentFights: 0,
     inkRefunded: 0,
     over: false,
@@ -121,8 +122,11 @@ function trigger(x, y, type) {
     case 'Shrine': shrineRoom(); break;
     case 'Shortcut': say('Shortcut: a passage leads straight to the Exit. Use the button to take it.'); break;
     case 'Unknown': {
+      const chance = dragonChance();
       const outcome = rollUnknown();
       run.resolved.set(key(x, y), outcome);
+      run.unknowns.push({ x, y, outcome, dragonChance: Math.round(chance * 100) / 100 });
+      if (outcome !== 'Dragon') campaign.unknownsWithoutDragon += 1;
       say(`Unknown room: it's ${outcome === 'Empty' ? 'empty' : 'a ' + outcome}!`, outcome === 'Dragon' ? 'bad' : '');
       if (outcome === 'Monster') monsterRoom(x, y);
       else if (outcome === 'Treasure') treasureRoom(x, y);
@@ -136,11 +140,20 @@ function trigger(x, y, type) {
   }
 }
 
-function rollUnknown() {
+// Dragon chance = base share of the Dragon weight + a bonus for every non-Dragon Unknown this campaign.
+function dragonChance() {
   const list = CONFIG.unknownOutcomes;
-  let r = Math.random() * list.reduce((s, o) => s + o.weight, 0);
-  for (const o of list) { if ((r -= o.weight) < 0) return o.outcome; }
-  return list[list.length - 1].outcome;
+  const total = list.reduce((s, o) => s + o.weight, 0);
+  const base = list.filter((o) => o.outcome === 'Dragon').reduce((s, o) => s + o.weight, 0) / total;
+  return Math.min(1, base + campaign.unknownsWithoutDragon * CONFIG.dragonChanceIncreasePerUnknown);
+}
+
+function rollUnknown() {
+  if (Math.random() < dragonChance()) return 'Dragon';
+  const rest = CONFIG.unknownOutcomes.filter((o) => o.outcome !== 'Dragon');
+  let r = Math.random() * rest.reduce((s, o) => s + o.weight, 0);
+  for (const o of rest) { if ((r -= o.weight) < 0) return o.outcome; }
+  return rest[rest.length - 1].outcome;
 }
 
 function takeShortcut() {
@@ -157,8 +170,12 @@ function takeShortcut() {
 function endRun(outcome) {
   run.over = true;
   run.outcome = outcome;
+  const died = outcome === 'died';
+  const D = CONFIG.deathPenalty;
+  run.scoreKept = died ? Math.floor(run.score * D.scoreKeptFraction) : run.score;
+  const stampInk = died ? Math.floor(run.ink * D.inkKeptFraction) : run.ink;
   campaign.runs = run.number;
-  campaign.totalScore += run.score;
+  campaign.totalScore += run.scoreKept;
   if (outcome === 'dragonSlain') campaign.won = true;
   saveCampaign(campaign);
   const entry = {
@@ -168,7 +185,8 @@ function endRun(outcome) {
     endedAt: new Date().toISOString(),
     outcome,
     tookShortcut: !!run.tookShortcut,
-    score: run.score,
+    score: run.scoreKept,
+    scoreFoundThisRun: run.score,
     hpLeft: run.hp,
     roomsCharted: run.charted.size,
     inkStart: CONFIG.startInk,
@@ -176,9 +194,12 @@ function endRun(outcome) {
     inkRefundedFromFights: run.inkRefunded,
     inkLeftForStamping: run.ink,
     fights: run.fights,
+    unknownsResolved: run.unknowns,
+    dragonChanceAtEnd: Math.round(dragonChance() * 100) / 100,
+    inkAllowedForStamping: stampInk,
     stampsPlaced: [],
     inkSpentOnMap: 0,
-    inkUnspent: run.ink,
+    inkUnspent: stampInk,
     mapAtRunStart: run.mapAtStart,
     mapAfterStamping: null,
     dungeonRoomsAdded: [],
@@ -190,10 +211,17 @@ function endRun(outcome) {
     enterWon();
     return;
   }
-  say(`Run ${run.number} over: ${outcome === 'exit' ? 'reached the Exit' : 'died'}. Score ${run.score}.`, 'strong');
   phase = 'stamp';
-  stampState = { ink: run.ink, selected: null, placed: [], inkSpent: 0 };
-  say(`Stamp phase: spend ${stampState.ink} ink on blank cells next to rooms.`, 'strong');
+  stampState = { ink: stampInk, selected: null, placed: [], inkSpent: 0, died };
+  if (died) {
+    const lost = run.score - run.scoreKept;
+    say(`Run ${run.number} over: you died.${lost ? ` ${lost} treasure score lost.` : ''}`, 'bad');
+    if (stampInk > 0) say(`Stamp phase: you salvaged ${stampInk} ink.`, 'strong');
+    else say(`Your map is lost with you: no stamping this time. The dungeon still draws.`, 'bad');
+  } else {
+    say(`Run ${run.number} over: reached the Exit. Score ${run.score}.`, 'strong');
+    say(`Stamp phase: spend ${stampState.ink} ink on blank cells next to rooms.`, 'strong');
+  }
 }
 
 // ---------- Stamp phase ----------
@@ -208,8 +236,14 @@ function selectSymbol(sym) {
   refresh();
 }
 
+// After a death with no salvaged ink, the stamp phase is skipped (only "Continue").
+function mapLost() {
+  return stampState && stampState.died && stampState.ink === 0;
+}
+
 function tryStamp(x, y) {
   const s = stampState;
+  if (mapLost()) return;
   if (!s.selected) { say('Pick a symbol first.'); return refresh(); }
   const check = canStamp(map, x, y, s.selected, s.ink);
   if (!check.ok) { say(check.reason, 'bad'); return refresh(); }
@@ -248,7 +282,7 @@ function enterWon() {
 }
 
 function newCampaign() {
-  campaign = { number: campaign.number + 1, runs: 0, totalScore: 0, won: false };
+  campaign = { number: campaign.number + 1, runs: 0, totalScore: 0, won: false, unknownsWithoutDragon: 0 };
   saveCampaign(campaign);
   map = createStarterMap();
   saveMap(map);
@@ -317,7 +351,7 @@ function buildViewModel() {
         cells.push({ x, y, color: C.rooms[type], label: roomLabel(x, y, type) });
       } else if (type && (phase !== 'run' || neighbors(map, x, y).some(([a, b]) => run.charted.has(key(a, b))))) {
         cells.push({ x, y, color: C.uncharted, label: 'Hidden', labelClass: 'dim' });
-      } else if (phase === 'stamp' && isStampableCell(map, x, y)) {
+      } else if (phase === 'stamp' && !mapLost() && isStampableCell(map, x, y)) {
         cells.push({ x, y, color: C.stampTarget, label: stampState.selected ? '+ ' + stampState.selected : '+', labelClass: 'dim' });
       } else {
         cells.push({ x, y, color: C.blank });
@@ -340,11 +374,11 @@ function refresh() {
 
   const hud = $('hud');
   if (phase === 'run') {
-    hud.innerHTML = `<b>Campaign ${campaign.number} · Run ${run.number}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Score ${run.score}</span>`;
+    hud.innerHTML = `<b>Campaign ${campaign.number} · Run ${run.number}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Score ${run.score}</span><span>Dragon chance ${Math.round(dragonChance() * 100)}%</span>`;
   } else if (phase === 'won') {
     hud.innerHTML = `<b>Dragon slain!</b><span>Campaign ${campaign.number} won in ${campaign.runs} runs</span><span>Total score ${campaign.totalScore}</span>`;
   } else {
-    hud.innerHTML = `<b>Stamp phase</b><span>Ink ${stampState.ink}</span><span>Last run: ${run.outcome === 'exit' ? 'Exit' : 'Died'}, score ${run.score}</span>`;
+    hud.innerHTML = `<b>Stamp phase</b><span>Ink ${stampState.ink}</span><span>Last run: ${run.outcome === 'exit' ? `Exit, score ${run.score}` : `Died, score ${run.scoreKept}`}</span><span>Dragon chance ${Math.round(dragonChance() * 100)}%</span>`;
   }
 
   $('messages').innerHTML = messages.map((m) => `<div class="msg ${m.cls}">${m.text}</div>`).join('');
@@ -362,14 +396,14 @@ function refresh() {
   } else if (phase === 'won') {
     actions.appendChild(button('Start new campaign', newCampaign, 'primary'));
   } else {
-    for (const sym of CONFIG.stampOrder) {
+    for (const sym of mapLost() ? [] : CONFIG.stampOrder) {
       const cost = stampCost(sym);
       const b = button(`${sym} · ${cost}`, () => selectSymbol(sym));
       if (cost > stampState.ink) b.classList.add('unaffordable');
       if (stampState.selected === sym) b.classList.add('selected');
       actions.appendChild(b);
     }
-    actions.appendChild(button('Done → next run', finishStamping, 'primary'));
+    actions.appendChild(button(mapLost() ? 'Continue → next run' : 'Done → next run', finishStamping, 'primary'));
   }
 }
 

@@ -74,6 +74,19 @@ export const CONFIG = {
     { type: 'Empty', weight: 1 },
   ],
 
+  // ---- Death costs your map (approved addition) ----
+  // Fraction of leftover ink you may still stamp with after dying (0 = no stamp phase,
+  // though the dungeon still draws), and fraction of that run's treasure score you keep.
+  deathPenalty: {
+    inkKeptFraction: 0,
+    scoreKeptFraction: 0,
+  },
+
+  // ---- Rising Dragon odds (approved addition) ----
+  // Every Unknown that resolves to something other than a Dragon adds this much to the
+  // Dragon chance for the rest of the campaign. Base chance comes from unknownOutcomes weights.
+  dragonChanceIncreasePerUnknown: 0.05,
+
   // ---- Milestone 6 auto-fights ----
   // A fight resolves instantly: the player loses hpCost HP and inkCost ink.
   // If the player has less ink than inkCost, each missing ink costs hpPerMissingInk extra HP instead.
