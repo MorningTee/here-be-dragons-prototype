@@ -296,17 +296,21 @@ function onCellTap(x, y) {
   else if (phase === 'stamp') tryStamp(x, y);
 }
 
+// Dev reset (Shift+R, or the Reset button for phones): back to the starter map, log cleared.
+function devReset() {
+  if (!confirm('RESET: restore the starter map, end this campaign and delete the run log? (Download the log first if you need it.)')) return;
+  resetAll();
+  map = createStarterMap();
+  log = [];
+  campaign = loadCampaign();
+  messages.length = 0;
+  say('Reset: starter map restored, run log cleared.', 'strong');
+  startRun();
+}
+
 window.addEventListener('keydown', (e) => {
   if (e.shiftKey && e.key.toUpperCase() === CONFIG.devResetKey) {
-    if (confirm('DEV RESET: restore the starter map and delete the run log? (Download the log first if you need it.)')) {
-      resetAll();
-      map = createStarterMap();
-      log = [];
-      campaign = loadCampaign();
-      messages.length = 0;
-      say('Dev reset: starter map restored, run log cleared.', 'strong');
-      startRun();
-    }
+    devReset();
     return;
   }
   if (phase !== 'run' || !run) return;
@@ -316,6 +320,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 $('btn-export').onclick = () => exportMap(map);
+$('btn-reset').onclick = devReset;
 $('btn-log').onclick = () => downloadLog(log);
 $('btn-import').onclick = async () => {
   try {
