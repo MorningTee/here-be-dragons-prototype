@@ -1,12 +1,13 @@
 // Three.js view: top-down orthographic camera, flat tiles, a text label on every object.
+// Draws any square grid (the 9x9 world map or the 6x6 battle grid) from a view model:
+// { size, cells: [{x,y,color,label,labelClass}], lines: [...], tokens: [{x,y,color,radius,dy,label,labelClass,labels}] }
 import * as THREE from 'three';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { CONFIG } from './config.js';
 
 export function createView(container, onCellTap) {
-  const n = CONFIG.gridSize;
-  const half = (n - 1) / 2;
-  const span = n + 1; // grid plus half a cell margin each side
+  let n = CONFIG.gridSize;
+  let half = (n - 1) / 2;
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -27,7 +28,7 @@ export function createView(container, onCellTap) {
   scene.add(tiles, labels);
 
   const tileGeo = new THREE.PlaneGeometry(CONFIG.tileSize, CONFIG.tileSize);
-  const playerGeo = new THREE.CircleGeometry(0.15, 32);
+  const circleGeo = new THREE.CircleGeometry(1, 32);
   const matCache = new Map();
   const mat = (color) => {
     if (!matCache.has(color)) matCache.set(color, new THREE.MeshBasicMaterial({ color }));
@@ -48,6 +49,13 @@ export function createView(container, onCellTap) {
   let last = null;
 
   function draw(vm) {
+    if (vm.size && vm.size !== n) {
+      n = vm.size;
+      half = (n - 1) / 2;
+      last = vm;
+      resize();
+      return;
+    }
     last = vm;
     tiles.clear();
     labels.clear();
@@ -57,7 +65,7 @@ export function createView(container, onCellTap) {
       const m = new THREE.Mesh(tileGeo, mat(c.color));
       m.position.set(wx, wy, 0);
       tiles.add(m);
-      if (c.label) addLabel(c.label, wx, wy + 0.1, c.labelClass);
+      if (c.label) addLabel(c.label, wx, wy + (c.labelDy ?? 0.1), c.labelClass);
     }
 
     for (const ln of vm.lines || []) {
@@ -73,12 +81,15 @@ export function createView(container, onCellTap) {
       addLabel(ln.label, ax + (bx - ax) * t, ay + (by - ay) * t, 'line-label');
     }
 
-    if (vm.player) {
-      const [wx, wy] = toWorld(vm.player.x, vm.player.y);
-      const p = new THREE.Mesh(playerGeo, mat(CONFIG.colors.player));
-      p.position.set(wx, wy - 0.27, 0.8);
+    for (const tk of vm.tokens || []) {
+      const [wx, wy] = toWorld(tk.x, tk.y);
+      const dy = tk.dy || 0;
+      const p = new THREE.Mesh(circleGeo, mat(tk.color));
+      p.scale.setScalar(tk.radius);
+      p.position.set(wx, wy + dy, 0.8);
       tiles.add(p);
-      addLabel('You', wx, wy - 0.27, 'player-label');
+      if (tk.label) addLabel(tk.label, wx, wy + dy, tk.labelClass);
+      for (const extra of tk.labels || []) addLabel(extra.text, wx, wy + extra.dy, extra.cls);
     }
     render();
   }
@@ -92,6 +103,7 @@ export function createView(container, onCellTap) {
     const w = container.clientWidth;
     const h = container.clientHeight;
     if (!w || !h) return;
+    const span = n + 1; // grid plus half a cell margin each side
     renderer.setSize(w, h);
     labelRenderer.setSize(w, h);
     const aspect = w / h;
@@ -113,13 +125,13 @@ export function createView(container, onCellTap) {
   // Tap / click -> grid cell
   labelRenderer.domElement.addEventListener('pointerup', (ev) => {
     const rect = labelRenderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector3(
+    const p = new THREE.Vector3(
       ((ev.clientX - rect.left) / rect.width) * 2 - 1,
       -((ev.clientY - rect.top) / rect.height) * 2 + 1,
       0,
     ).unproject(camera);
-    const x = Math.round(ndc.x + half);
-    const y = Math.round(half - ndc.y);
+    const x = Math.round(p.x + half);
+    const y = Math.round(half - p.y);
     if (x >= 0 && y >= 0 && x < n && y < n) onCellTap(x, y);
   });
 

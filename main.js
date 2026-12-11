@@ -1,4 +1,4 @@
-// Game flow: run (explore + auto-fights) -> stamp phase -> dungeon draws -> save -> next run.
+// Game flow: run (explore + battles) -> stamp phase -> dungeon draws -> save -> next run.
 // Slaying a Dragon wins the campaign; a new campaign starts from the starter map.
 import { CONFIG } from './config.js';
 import {
@@ -6,7 +6,10 @@ import {
   isHidden, setHidden, serializeMap, createStarterMap,
 } from './map.js';
 import { canStamp, applyStamp, stampCost, dungeonDraws } from './stamp.js';
-import { autoFight, pickMonsterType } from './combat.js';
+import {
+  autoFight, pickMonsterType, createBattle, battleResult, playerReach, movePlayer, attack, canAttack,
+  playCard, canPlace, cardCost, endTurn, enemyAt, terrainAt, playerDamage,
+} from './combat.js';
 import {
   loadMap, saveMap, loadLog, saveLog, loadCampaign, saveCampaign, resetAll, exportMap, downloadLog, pickMapFile,
 } from './save.js';
@@ -16,7 +19,8 @@ import { createView } from './render.js';
 let map = loadMap();
 let log = loadLog();
 let campaign = loadCampaign();
-let phase = 'run';      // 'run' | 'stamp' | 'won'
+let phase = 'run';      // 'run' | 'battle' | 'stamp' | 'won'
+let battle = null;      // milestone 7 battle state while phase === 'battle'
 let run = null;
 let stampState = null;
 const messages = [];
@@ -75,22 +79,86 @@ function tryMove(x, y) {
   refresh();
 }
 
-function fight(x, y, enemy, refund) {
-  const r = autoFight(run, enemy);
+// Starts a fight of the given kind. onWin runs after a won fight (auto: immediately; cards: when the battle ends).
+function fight(x, y, enemy, refund, onWin) {
+  if (CONFIG.combatMode === 'auto') {
+    const r = autoFight(run, enemy);
+    let msg = `Fight: ${r.label}. -${r.hpLost} HP, -${r.inkSpent} ink`;
+    if (r.missingInk) msg += ` (short ${r.missingInk} ink, paid in HP)`;
+    say(msg + '.', r.won ? '' : 'bad');
+    fightOver(x, y, r, refund, onWin);
+    return;
+  }
+  battle = createBattle(enemy, run, (t) => say(t));
+  battle.meta = { x, y, refund, onWin };
+  phase = 'battle';
+  const names = battle.enemies.map((e) => e.label).join(' + ');
+  say(`Battle: ${names}! Move up to ${CONFIG.battle.playerMove}, attack once, stamp terrain cards with ink, then End turn.`, 'strong');
+}
+
+function fightOver(x, y, r, refund, onWin) {
   run.inkSpentFights += r.inkSpent;
-  let msg = `Fight: ${r.label}. -${r.hpLost} HP, -${r.inkSpent} ink`;
-  if (r.missingInk) msg += ` (short ${r.missingInk} ink, paid in HP)`;
-  if (r.won && refund) {
+  run.fights.push({ x, y, ...r, inkRefunded: r.won ? refund : 0 });
+  if (!r.won) {
+    say('You died.', 'bad');
+    endRun('died');
+    return;
+  }
+  if (refund) {
     run.ink += refund;
     run.inkRefunded += refund;
-    msg += `. Won, +${refund} ink refunded.`;
+    say(`Won! +${refund} ink refunded.`, 'good');
   } else {
-    msg += r.won ? '. Won.' : '. You died.';
+    say('Won!', 'good');
   }
-  run.fights.push({ x, y, ...r, inkRefunded: r.won ? refund : 0 });
-  say(msg, r.won ? '' : 'bad');
-  if (!r.won) endRun('died');
-  return r.won;
+  if (onWin) onWin();
+}
+
+// Called after every battle action; returns to the map when the battle is over.
+function afterBattleAction() {
+  if (battle && battle.over) {
+    const b = battle;
+    battle = null;
+    phase = 'run';
+    fightOver(b.meta.x, b.meta.y, battleResult(b), b.meta.refund, b.meta.onWin);
+  }
+  refresh();
+}
+
+function battleTap(x, y) {
+  const b = battle;
+  if (b.selected !== null) {
+    const r = playCard(b, b.selected, x, y);
+    if (!r.ok) say(r.reason, 'bad');
+    return afterBattleAction();
+  }
+  const e = enemyAt(b, x, y);
+  if (e) {
+    if (canAttack(b, e)) attack(b, e);
+    else say(b.attacked ? 'You already attacked this turn.' : `The ${e.label} is not next to you.`, 'bad');
+    return afterBattleAction();
+  }
+  if (!movePlayer(b, x, y)) {
+    if (!(b.player.x === x && b.player.y === y)) say(b.movesLeft ? 'Out of reach.' : 'No moves left this turn.', 'bad');
+  }
+  afterBattleAction();
+}
+
+function selectCard(i) {
+  const b = battle;
+  const card = b.hand[i];
+  if (cardCost(card) > run.ink) {
+    say(`Not enough ink for ${CONFIG.battle.cards[card].label} (${cardCost(card)}). Free move and attack still work.`, 'bad');
+    b.selected = null;
+  } else {
+    b.selected = b.selected === i ? null : i;
+  }
+  refresh();
+}
+
+function battleEndTurn() {
+  endTurn(battle);
+  afterBattleAction();
 }
 
 function monsterRoom(x, y) {
@@ -101,10 +169,10 @@ function monsterRoom(x, y) {
 function treasureRoom(x, y) {
   const t = CONFIG.symbols.Treasure;
   say('Treasure! A guardian blocks the way.');
-  if (fight(x, y, t.guardian, 0)) {
+  fight(x, y, t.guardian, 0, () => {
     run.score += t.score;
     say(`+${t.score} score.`, 'good');
-  }
+  });
 }
 
 function shrineRoom() {
@@ -131,9 +199,12 @@ function trigger(x, y, type) {
       if (outcome === 'Monster') monsterRoom(x, y);
       else if (outcome === 'Treasure') treasureRoom(x, y);
       else if (outcome === 'Shrine') shrineRoom();
-      else if (outcome === 'Dragon' && fight(x, y, 'dragon', 0)) {
-        say('The Dragon is slain!', 'good');
-        endRun('dragonSlain');
+      else if (outcome === 'Dragon') {
+        fight(x, y, 'dragon', 0, () => {
+          say('The Dragon is slain!', 'good');
+          endRun('dragonSlain');
+          refresh();
+        });
       }
       break;
     }
@@ -293,6 +364,7 @@ function newCampaign() {
 // ---------- Input ----------
 function onCellTap(x, y) {
   if (phase === 'run') tryMove(x, y);
+  else if (phase === 'battle') battleTap(x, y);
   else if (phase === 'stamp') tryStamp(x, y);
 }
 
@@ -313,10 +385,13 @@ window.addEventListener('keydown', (e) => {
     devReset();
     return;
   }
-  if (phase !== 'run' || !run) return;
+  if ((phase !== 'run' && phase !== 'battle') || !run) return;
   const d = { ArrowUp: [0, -1], w: [0, -1], W: [0, -1], ArrowDown: [0, 1], s: [0, 1], S: [0, 1],
     ArrowLeft: [-1, 0], a: [-1, 0], A: [-1, 0], ArrowRight: [1, 0], d: [1, 0], D: [1, 0] }[e.key];
-  if (d) { e.preventDefault(); tryMove(run.pos.x + d[0], run.pos.y + d[1]); }
+  if (!d) return;
+  e.preventDefault();
+  if (phase === 'run') tryMove(run.pos.x + d[0], run.pos.y + d[1]);
+  else battleTap(battle.player.x + d[0], battle.player.y + d[1]); // step (or attack) one tile
 });
 
 $('btn-export').onclick = () => exportMap(map);
@@ -343,7 +418,35 @@ function roomLabel(x, y, type) {
   return type;
 }
 
+function buildBattleViewModel() {
+  const b = battle;
+  const C = CONFIG.colors.battle;
+  const reach = b.selected === null ? playerReach(b) : new Map();
+  const cells = [];
+  for (let y = 0; y < b.n; y++) {
+    for (let x = 0; x < b.n; x++) {
+      const t = terrainAt(b, x, y);
+      if (t) cells.push({ x, y, color: C[t], label: CONFIG.battle.cards[t].label, labelDy: -0.33, labelClass: 'dim' });
+      else if (b.selected !== null && canPlace(b, x, y)) cells.push({ x, y, color: C.target, label: '+ ' + CONFIG.battle.cards[b.hand[b.selected]].label, labelClass: 'dim' });
+      else if (reach.has(key(x, y))) cells.push({ x, y, color: C.reach });
+      else cells.push({ x, y, color: C.floor });
+    }
+  }
+  const tokens = [];
+  for (const e of b.enemies) {
+    if (e.hp <= 0) continue;
+    tokens.push({
+      x: e.x, y: e.y, radius: 0.3, color: canAttack(b, e) ? C.enemyAttackable : C.enemy,
+      label: `${e.label}\n${e.hp}/${e.maxHp}`,
+      labels: [{ text: 'Next: ' + e.intent, dy: 0.38, cls: 'intent' }],
+    });
+  }
+  tokens.push({ x: b.player.x, y: b.player.y, radius: 0.3, color: C.player, label: `You\n${run.hp} HP`, labelClass: 'player-label' });
+  return { size: b.n, cells, tokens };
+}
+
 function buildViewModel() {
+  if (phase === 'battle') return buildBattleViewModel();
   const n = CONFIG.gridSize;
   const C = CONFIG.colors;
   const cells = [];
@@ -370,7 +473,10 @@ function buildViewModel() {
     if (visible(sx, sy)) lines.push({ from: [sx, sy], to: exit, color: C.shortcutLine, label: 'Shortcut' });
   }
 
-  return { cells, lines, player: phase === 'stamp' ? null : run.pos };
+  const tokens = phase !== 'stamp' && run.pos
+    ? [{ x: run.pos.x, y: run.pos.y, radius: 0.15, dy: -0.27, color: CONFIG.colors.player, label: 'You', labelClass: 'player-label' }]
+    : [];
+  return { size: n, cells, lines, tokens };
 }
 
 // ---------- HUD ----------
@@ -380,6 +486,9 @@ function refresh() {
   const hud = $('hud');
   if (phase === 'run') {
     hud.innerHTML = `<b>Campaign ${campaign.number} · Run ${run.number}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Score ${run.score}</span><span>Dragon chance ${Math.round(dragonChance() * 100)}%</span>`;
+  } else if (phase === 'battle') {
+    const b = battle;
+    hud.innerHTML = `<b>Battle · turn ${b.turn}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Moves ${b.movesLeft}</span><span>Attack ${b.attacked ? 'used' : `ready (${playerDamage(b)})`}</span>`;
   } else if (phase === 'won') {
     hud.innerHTML = `<b>Dragon slain!</b><span>Campaign ${campaign.number} won in ${campaign.runs} runs</span><span>Total score ${campaign.totalScore}</span>`;
   } else {
@@ -397,6 +506,22 @@ function refresh() {
     const hint = document.createElement('div');
     hint.className = 'hint';
     hint.textContent = 'Tap a neighbouring room (or use arrow keys / WASD) to move.';
+    actions.appendChild(hint);
+  } else if (phase === 'battle') {
+    const b = battle;
+    b.hand.forEach((card, i) => {
+      const c = CONFIG.battle.cards[card];
+      const btn = button(`${c.label} · ${c.cost}`, () => selectCard(i));
+      if (c.cost > run.ink) btn.classList.add('unaffordable');
+      if (b.selected === i) btn.classList.add('selected');
+      actions.appendChild(btn);
+    });
+    actions.appendChild(button('End turn', battleEndTurn, 'primary'));
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = b.selected !== null
+      ? 'Tap an empty tile to stamp the card (tap the card again to cancel).'
+      : 'Tap a blue tile to move, an orange enemy to attack, or a card to stamp terrain.';
     actions.appendChild(hint);
   } else if (phase === 'won') {
     actions.appendChild(button('Start new campaign', newCampaign, 'primary'));
