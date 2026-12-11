@@ -1,4 +1,5 @@
 // World map model: a gridSize x gridSize grid, each cell a room type or null (blank).
+// `hidden` marks rooms the dungeon drew that the player hasn't charted yet.
 import { CONFIG } from './config.js';
 
 export const ROOM_TYPES = ['Start', 'Exit', 'Empty', 'Treasure', 'Monster', 'Shrine', 'Shortcut', 'Unknown'];
@@ -6,7 +7,7 @@ const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 export function createEmptyMap() {
   const n = CONFIG.gridSize;
-  return { size: n, cells: Array.from({ length: n * n }, () => null) };
+  return { size: n, cells: Array(n * n).fill(null), hidden: Array(n * n).fill(false) };
 }
 
 export function createStarterMap() {
@@ -25,6 +26,14 @@ export function getRoom(map, x, y) {
 
 export function setRoom(map, x, y, type) {
   map.cells[y * map.size + x] = type;
+}
+
+export function isHidden(map, x, y) {
+  return inBounds(map, x, y) && map.hidden[y * map.size + x];
+}
+
+export function setHidden(map, x, y, value) {
+  map.hidden[y * map.size + x] = value;
 }
 
 export function neighbors(map, x, y) {
@@ -53,6 +62,14 @@ export function isStampableCell(map, x, y) {
   return neighbors(map, x, y).some(([nx, ny]) => getRoom(map, nx, ny) !== null);
 }
 
+export function stampableCells(map) {
+  const out = [];
+  for (let y = 0; y < map.size; y++)
+    for (let x = 0; x < map.size; x++)
+      if (isStampableCell(map, x, y)) out.push([x, y]);
+  return out;
+}
+
 export function blankNeighbors(map, x, y) {
   return neighbors(map, x, y).filter(([nx, ny]) => getRoom(map, nx, ny) === null);
 }
@@ -63,7 +80,7 @@ export function isEliteMonster(map, x, y) {
 }
 
 export function cloneMap(map) {
-  return { size: map.size, cells: map.cells.slice() };
+  return { size: map.size, cells: map.cells.slice(), hidden: map.hidden.slice() };
 }
 
 // Compact, human-readable form for saving / exporting / the run log.
@@ -72,7 +89,7 @@ export function serializeMap(map) {
   for (let y = 0; y < map.size; y++)
     for (let x = 0; x < map.size; x++) {
       const t = getRoom(map, x, y);
-      if (t) rooms.push({ x, y, type: t });
+      if (t) rooms.push(isHidden(map, x, y) ? { x, y, type: t, hidden: true } : { x, y, type: t });
     }
   return { size: map.size, rooms };
 }
@@ -87,6 +104,7 @@ export function deserializeMap(data) {
     if (!ROOM_TYPES.includes(r.type)) throw new Error(`Unknown room type: ${r.type}`);
     if (getRoom(map, r.x, r.y)) throw new Error(`Two rooms on cell ${r.x},${r.y}.`);
     setRoom(map, r.x, r.y, r.type);
+    if (r.hidden) setHidden(map, r.x, r.y, true);
   }
   if (findRooms(map, 'Start').length !== 1) throw new Error('Map needs exactly one Start room.');
   if (findRooms(map, 'Exit').length !== 1) throw new Error('Map needs exactly one Exit room.');

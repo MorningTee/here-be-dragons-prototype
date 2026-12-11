@@ -1,6 +1,6 @@
 // Stamp phase rules: where a symbol may go, what it costs, and its placement side effects.
 import { CONFIG } from './config.js';
-import { isStampableCell, setRoom, blankNeighbors } from './map.js';
+import { isStampableCell, setRoom, blankNeighbors, stampableCells, setHidden } from './map.js';
 
 export function stampCost(symbol) {
   return CONFIG.symbols[symbol].cost;
@@ -17,7 +17,7 @@ export function canStamp(map, x, y, symbol, ink) {
 
 // Places the stamp. Returns a list of placements (the stamp itself plus any side effects).
 export function applyStamp(map, x, y, symbol) {
-  const placed = [{ x, y, symbol, cost: stampCost(symbol) }];
+  const placed = [{ x, y, symbol, cost: CONFIG.symbols[symbol] ? stampCost(symbol) : 0 }];
   setRoom(map, x, y, symbol);
 
   // Shrine downside: random adjacent blank cell(s) become Monsters.
@@ -31,4 +31,24 @@ export function applyStamp(map, x, y, symbol) {
     }
   }
   return placed;
+}
+
+// "The dungeon draws too": after the player stamps, the dungeon places its own rooms on
+// random valid blank cells. They (and anything a Shrine spawns) start hidden.
+export function dungeonDraws(map) {
+  const added = [];
+  const weights = CONFIG.dungeonRoomWeights;
+  const total = weights.reduce((s, w) => s + w.weight, 0);
+  for (let i = 0; i < CONFIG.dungeonRoomsPerRun; i++) {
+    const cells = stampableCells(map);
+    if (!cells.length) break;
+    const [x, y] = cells[Math.floor(Math.random() * cells.length)];
+    let r = Math.random() * total;
+    const type = (weights.find((w) => (r -= w.weight) < 0) || weights[weights.length - 1]).type;
+    for (const p of applyStamp(map, x, y, type)) {
+      setHidden(map, p.x, p.y, true);
+      added.push({ x: p.x, y: p.y, type: p.symbol, cause: p.cause || 'Dungeon' });
+    }
+  }
+  return added;
 }

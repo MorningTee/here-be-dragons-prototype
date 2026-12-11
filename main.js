@@ -1,18 +1,22 @@
-// Game flow: run (explore + auto-fights) -> stamp phase -> save -> next run.
+// Game flow: run (explore + auto-fights) -> stamp phase -> dungeon draws -> save -> next run.
+// Slaying a Dragon wins the campaign; a new campaign starts from the starter map.
 import { CONFIG } from './config.js';
 import {
   getRoom, findFirst, findRooms, isAdjacent, neighbors, isStampableCell, isEliteMonster,
-  cloneMap, serializeMap, createStarterMap,
+  isHidden, setHidden, serializeMap, createStarterMap,
 } from './map.js';
-import { canStamp, applyStamp, stampCost } from './stamp.js';
+import { canStamp, applyStamp, stampCost, dungeonDraws } from './stamp.js';
 import { autoFight, pickMonsterType } from './combat.js';
-import { loadMap, saveMap, loadLog, saveLog, resetAll, exportMap, downloadLog, pickMapFile } from './save.js';
+import {
+  loadMap, saveMap, loadLog, saveLog, loadCampaign, saveCampaign, resetAll, exportMap, downloadLog, pickMapFile,
+} from './save.js';
 import { createView } from './render.js';
 
 // ---------- State ----------
 let map = loadMap();
 let log = loadLog();
-let phase = 'run';      // 'run' | 'stamp'
+let campaign = loadCampaign();
+let phase = 'run';      // 'run' | 'stamp' | 'won'
 let run = null;
 let stampState = null;
 const messages = [];
@@ -34,7 +38,7 @@ function startRun() {
   phase = 'run';
   stampState = null;
   run = {
-    number: log.length + 1,
+    number: campaign.runs + 1,
     startedAt: new Date().toISOString(),
     mapAtStart: serializeMap(map),
     hp: CONFIG.playerMaxHp,
@@ -48,7 +52,7 @@ function startRun() {
     inkRefunded: 0,
     over: false,
   };
-  say(`Run ${run.number} begins. ${run.hp} HP, ${run.ink} ink.`, 'strong');
+  say(`Campaign ${campaign.number}, run ${run.number} begins. ${run.hp} HP, ${run.ink} ink. Slay a Dragon to win.`, 'strong');
   refresh();
 }
 
@@ -61,6 +65,10 @@ function tryMove(x, y) {
   const k = key(x, y);
   if (!run.charted.has(k)) {
     run.charted.add(k);
+    if (isHidden(map, x, y)) {
+      setHidden(map, x, y, false); // known for good from now on
+      say(`You discover a room the dungeon drew: ${type}.`);
+    }
     trigger(x, y, type);
   }
   refresh();
@@ -119,7 +127,10 @@ function trigger(x, y, type) {
       if (outcome === 'Monster') monsterRoom(x, y);
       else if (outcome === 'Treasure') treasureRoom(x, y);
       else if (outcome === 'Shrine') shrineRoom();
-      else if (outcome === 'Dragon') fight(x, y, 'dragon', 0);
+      else if (outcome === 'Dragon' && fight(x, y, 'dragon', 0)) {
+        say('The Dragon is slain!', 'good');
+        endRun('dragonSlain');
+      }
       break;
     }
   }
@@ -146,7 +157,12 @@ function takeShortcut() {
 function endRun(outcome) {
   run.over = true;
   run.outcome = outcome;
+  campaign.runs = run.number;
+  campaign.totalScore += run.score;
+  if (outcome === 'dragonSlain') campaign.won = true;
+  saveCampaign(campaign);
   const entry = {
+    campaign: campaign.number,
     run: run.number,
     startedAt: run.startedAt,
     endedAt: new Date().toISOString(),
@@ -165,10 +181,15 @@ function endRun(outcome) {
     inkUnspent: run.ink,
     mapAtRunStart: run.mapAtStart,
     mapAfterStamping: null,
+    dungeonRoomsAdded: [],
   };
   log.push(entry);
   saveLog(log);
 
+  if (outcome === 'dragonSlain') {
+    enterWon();
+    return;
+  }
   say(`Run ${run.number} over: ${outcome === 'exit' ? 'reached the Exit' : 'died'}. Score ${run.score}.`, 'strong');
   phase = 'stamp';
   stampState = { ink: run.ink, selected: null, placed: [], inkSpent: 0 };
@@ -205,21 +226,40 @@ function tryStamp(x, y) {
 
 function finishStamping() {
   if (phase !== 'stamp') return;
+  const added = dungeonDraws(map);
   saveMap(map);
   const entry = log[log.length - 1];
+  entry.dungeonRoomsAdded = added;
   entry.stampsPlaced = stampState.placed;
   entry.inkSpentOnMap = stampState.inkSpent;
   entry.inkUnspent = stampState.ink;
   entry.mapAfterStamping = serializeMap(map);
   saveLog(log);
   say(`Map saved. ${stampState.ink} unspent ink is lost.`);
+  if (added.length) say(`The dungeon drew ${added.length} room${added.length > 1 ? 's' : ''} of its own somewhere on the edges...`, 'bad');
+  startRun();
+}
+
+// ---------- Campaign win ----------
+function enterWon() {
+  phase = 'won';
+  stampState = null;
+  say(`Campaign ${campaign.number} won in ${campaign.runs} run${campaign.runs > 1 ? 's' : ''}! Total score ${campaign.totalScore}.`, 'strong');
+}
+
+function newCampaign() {
+  campaign = { number: campaign.number + 1, runs: 0, totalScore: 0, won: false };
+  saveCampaign(campaign);
+  map = createStarterMap();
+  saveMap(map);
+  messages.length = 0;
   startRun();
 }
 
 // ---------- Input ----------
 function onCellTap(x, y) {
   if (phase === 'run') tryMove(x, y);
-  else tryStamp(x, y);
+  else if (phase === 'stamp') tryStamp(x, y);
 }
 
 window.addEventListener('keydown', (e) => {
@@ -228,6 +268,7 @@ window.addEventListener('keydown', (e) => {
       resetAll();
       map = createStarterMap();
       log = [];
+      campaign = loadCampaign();
       messages.length = 0;
       say('Dev reset: starter map restored, run log cleared.', 'strong');
       startRun();
@@ -259,7 +300,7 @@ $('btn-import').onclick = async () => {
 // ---------- View model ----------
 function roomLabel(x, y, type) {
   if (type === 'Monster' && isEliteMonster(map, x, y)) return 'Elite\nMonster';
-  if (type === 'Unknown' && run && phase === 'run' && run.resolved.has(key(x, y))) return 'Unknown:\n' + run.resolved.get(key(x, y));
+  if (type === 'Unknown' && run && run.resolved && phase !== 'stamp' && run.resolved.has(key(x, y))) return 'Unknown:\n' + run.resolved.get(key(x, y));
   return type;
 }
 
@@ -267,14 +308,14 @@ function buildViewModel() {
   const n = CONFIG.gridSize;
   const C = CONFIG.colors;
   const cells = [];
-  const visible = (x, y) => phase === 'stamp' || run.charted.has(key(x, y));
+  const visible = (x, y) => (phase === 'run' ? run.charted.has(key(x, y)) : !isHidden(map, x, y));
 
   for (let y = 0; y < n; y++) {
     for (let x = 0; x < n; x++) {
       const type = getRoom(map, x, y);
       if (type && visible(x, y)) {
         cells.push({ x, y, color: C.rooms[type], label: roomLabel(x, y, type) });
-      } else if (type && phase === 'run' && neighbors(map, x, y).some(([a, b]) => run.charted.has(key(a, b)))) {
+      } else if (type && (phase !== 'run' || neighbors(map, x, y).some(([a, b]) => run.charted.has(key(a, b))))) {
         cells.push({ x, y, color: C.uncharted, label: 'Hidden', labelClass: 'dim' });
       } else if (phase === 'stamp' && isStampableCell(map, x, y)) {
         cells.push({ x, y, color: C.stampTarget, label: stampState.selected ? '+ ' + stampState.selected : '+', labelClass: 'dim' });
@@ -290,7 +331,7 @@ function buildViewModel() {
     if (visible(sx, sy)) lines.push({ from: [sx, sy], to: exit, color: C.shortcutLine, label: 'Shortcut' });
   }
 
-  return { cells, lines, player: phase === 'run' ? run.pos : null };
+  return { cells, lines, player: phase === 'stamp' ? null : run.pos };
 }
 
 // ---------- HUD ----------
@@ -299,7 +340,9 @@ function refresh() {
 
   const hud = $('hud');
   if (phase === 'run') {
-    hud.innerHTML = `<b>Run ${run.number}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Score ${run.score}</span>`;
+    hud.innerHTML = `<b>Campaign ${campaign.number} · Run ${run.number}</b><span>HP ${run.hp}/${CONFIG.playerMaxHp}</span><span>Ink ${run.ink}</span><span>Score ${run.score}</span>`;
+  } else if (phase === 'won') {
+    hud.innerHTML = `<b>Dragon slain!</b><span>Campaign ${campaign.number} won in ${campaign.runs} runs</span><span>Total score ${campaign.totalScore}</span>`;
   } else {
     hud.innerHTML = `<b>Stamp phase</b><span>Ink ${stampState.ink}</span><span>Last run: ${run.outcome === 'exit' ? 'Exit' : 'Died'}, score ${run.score}</span>`;
   }
@@ -316,6 +359,8 @@ function refresh() {
     hint.className = 'hint';
     hint.textContent = 'Tap a neighbouring room (or use arrow keys / WASD) to move.';
     actions.appendChild(hint);
+  } else if (phase === 'won') {
+    actions.appendChild(button('Start new campaign', newCampaign, 'primary'));
   } else {
     for (const sym of CONFIG.stampOrder) {
       const cost = stampCost(sym);
@@ -336,4 +381,11 @@ function button(text, onClick, cls = '') {
   return b;
 }
 
-startRun();
+if (campaign.won) {
+  run = { number: campaign.runs, pos: { x: 0, y: 0 }, charted: new Set(), score: 0 };
+  enterWon();
+  run.pos = null;
+  refresh();
+} else {
+  startRun();
+}

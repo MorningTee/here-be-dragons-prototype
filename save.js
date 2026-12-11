@@ -32,9 +32,27 @@ export function saveLog(log) {
   localStorage.setItem(KEY_LOG, JSON.stringify(log));
 }
 
+const KEY_CAMPAIGN = 'hbd.campaign';
+
+// Campaign = the runs on one map until a Dragon is slain.
+export function loadCampaign() {
+  try {
+    const raw = localStorage.getItem(KEY_CAMPAIGN);
+    if (raw) return JSON.parse(raw);
+  } catch (err) {
+    console.warn('Campaign state unreadable.', err);
+  }
+  return { number: 1, runs: 0, totalScore: 0, won: false };
+}
+
+export function saveCampaign(c) {
+  localStorage.setItem(KEY_CAMPAIGN, JSON.stringify(c));
+}
+
 export function resetAll() {
   localStorage.removeItem(KEY_MAP);
   localStorage.removeItem(KEY_LOG);
+  localStorage.removeItem(KEY_CAMPAIGN);
 }
 
 function download(filename, data) {

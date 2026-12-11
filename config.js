@@ -62,6 +62,18 @@ export const CONFIG = {
     { outcome: 'Dragon', weight: 1 },
   ],
 
+  // ---- The dungeon draws too (approved addition) ----
+  // After the player's stamp phase, the dungeon places this many rooms on random valid blank cells.
+  // They stay hidden (even in the stamp phase) until the player charts them in a run.
+  dungeonRoomsPerRun: 3,
+  dungeonRoomWeights: [
+    { type: 'Monster', weight: 4 },
+    { type: 'Unknown', weight: 2 },
+    { type: 'Treasure', weight: 1 },
+    { type: 'Shrine', weight: 1 },
+    { type: 'Empty', weight: 1 },
+  ],
+
   // ---- Milestone 6 auto-fights ----
   // A fight resolves instantly: the player loses hpCost HP and inkCost ink.
   // If the player has less ink than inkCost, each missing ink costs hpPerMissingInk extra HP instead.
